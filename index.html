@@ -1,0 +1,763 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+
+  <!-- PWA Meta -->
+  <meta name="theme-color" content="#111118">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Cinema Log">
+  <meta name="application-name" content="Cinema Log">
+  <meta name="msapplication-TileColor" content="#111118">
+  <meta name="description" content="鑑賞した映画を記録・管理するプログレッシブウェブアプリ">
+
+  <!-- Icons -->
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+
+  <!-- PWA Manifest -->
+  <link rel="manifest" href="manifest.json">
+
+  <title>Cinema Log — 映画鑑賞記録</title>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;700;800&family=Noto+Sans+JP:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+
+  <!-- React -->
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { height: 100%; -webkit-text-size-adjust: 100%; }
+    body {
+      min-height: 100%; min-height: 100dvh;
+      font-family: 'Noto Sans JP', 'Helvetica Neue', sans-serif;
+      background: linear-gradient(180deg, #111118 0%, #0c0c12 50%, #111118 100%);
+      color: #f0ece2; overflow-x: hidden;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    #root { min-height: 100vh; min-height: 100dvh; }
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(232,184,75,0.15); border-radius: 3px; }
+    input:focus, textarea:focus, select:focus {
+      border-color: rgba(232,184,75,0.35) !important;
+      box-shadow: 0 0 16px rgba(232,184,75,0.06) !important;
+    }
+    select option { background: #1c1c28; color: #f0ece2; }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes slideUp { from { opacity: 0; transform: translateY(16px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    @keyframes cardIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+    @keyframes pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Install banner */
+    .install-banner {
+      position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+      background: linear-gradient(135deg, #1c1c28 0%, #14141e 100%);
+      border: 1px solid rgba(232,184,75,0.2); border-radius: 16px;
+      padding: 14px 20px; display: flex; align-items: center; gap: 14px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.5); z-index: 900;
+      animation: slideUp 0.4s ease; max-width: 420px; width: calc(100% - 32px);
+    }
+    .install-banner button { flex-shrink: 0; }
+
+    /* Offline indicator */
+    .offline-bar {
+      position: fixed; top: 0; left: 0; right: 0;
+      background: rgba(232,75,120,0.9); color: white;
+      text-align: center; padding: 6px; font-size: 12px; font-weight: 600;
+      z-index: 9999; animation: slideDown 0.3s ease;
+    }
+    @keyframes slideDown { from { transform: translateY(-100%); } to { transform: translateY(0); } }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback, useRef } = React;
+
+    /* ─── Constants ─── */
+    const GENRES = [
+      "アクション","コメディ","ドラマ","ホラー","SF","ファンタジー",
+      "ロマンス","スリラー","アニメ","ドキュメンタリー","ミュージカル",
+      "ミステリー","戦争","歴史","西部劇","その他"
+    ];
+    const LOCATIONS = ["映画館","自宅","友人宅","配信サービス","飛行機内","その他"];
+    const SORT_OPTIONS = [
+      { value:"newest", label:"新しい順" },
+      { value:"oldest", label:"古い順" },
+      { value:"rating-high", label:"評価（高→低）" },
+      { value:"rating-low", label:"評価（低→高）" },
+      { value:"title", label:"タイトル順" },
+      { value:"year-new", label:"公開年（新→旧）" },
+      { value:"year-old", label:"公開年（旧→新）" },
+    ];
+
+    /* ─── Storage abstraction ─── */
+    const store = {
+      async get(key) {
+        try {
+          if (window.storage) { const r = await window.storage.get(key); if (r) return r; }
+        } catch(e) {}
+        const v = localStorage.getItem(key);
+        return v ? { value: v } : null;
+      },
+      async set(key, value) {
+        try {
+          if (window.storage) { const r = await window.storage.set(key, value); if (r) return r; }
+        } catch(e) {}
+        localStorage.setItem(key, value);
+        return { key, value };
+      },
+    };
+
+    /* ─── API Search ─── */
+    async function searchMovieInfo(query, apiKey) {
+      const headers = { "Content-Type": "application/json" };
+      if (apiKey) headers["x-api-key"] = apiKey;
+
+      try {
+        const res = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST", headers,
+          body: JSON.stringify({
+            model: "claude-sonnet-4-20250514",
+            max_tokens: 1000,
+            system: `You are a movie database. Given a movie title (possibly Japanese), search and return ONLY a JSON array of up to 5 matching movies. Fields: "title" (original), "titleJa" (Japanese), "director", "directorJa", "year" (number), "genre" (Japanese, from: アクション,コメディ,ドラマ,ホラー,SF,ファンタジー,ロマンス,スリラー,アニメ,ドキュメンタリー,ミュージカル,ミステリー,戦争,歴史,西部劇,その他), "cast" (top 3, comma-separated, Japanese if known), "synopsis" (Japanese, 2-3 sentences), "country" (Japanese). Return ONLY valid JSON array, no markdown, no backticks.`,
+            messages: [{ role: "user", content: "映画を検索: " + query }],
+            tools: [{ type: "web_search_20250305", name: "web_search" }],
+          }),
+        });
+        const data = await res.json();
+        const text = data.content.filter(i => i.type === "text").map(i => i.text).join("");
+        return JSON.parse(text.replace(/```json|```/g, "").trim());
+      } catch(e) { console.error("Search error:", e); return []; }
+    }
+
+    /* ─── Sub-Components ─── */
+    function StarRating({ rating, onRate, size = 24, interactive = true }) {
+      const [hover, setHover] = useState(0);
+      return (
+        <div style={{ display:"flex", gap:3, cursor:interactive?"pointer":"default" }}>
+          {[1,2,3,4,5].map(star => (
+            <svg key={star} width={size} height={size} viewBox="0 0 24 24"
+              fill={(hover||rating)>=star?"#E8B84B":"none"}
+              stroke={(hover||rating)>=star?"#E8B84B":"#4a4a5a"} strokeWidth="1.5"
+              onMouseEnter={() => interactive && setHover(star)}
+              onMouseLeave={() => interactive && setHover(0)}
+              onClick={() => interactive && onRate(star)}
+              style={{ transition:"all 0.2s" }}>
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+            </svg>
+          ))}
+        </div>
+      );
+    }
+
+    function Modal({ isOpen, onClose, children, wide }) {
+      if (!isOpen) return null;
+      return (
+        <div onClick={onClose} style={{
+          position:"fixed",inset:0,background:"rgba(0,0,0,0.75)",
+          backdropFilter:"blur(10px)",display:"flex",alignItems:"center",
+          justifyContent:"center",zIndex:1000,padding:16,animation:"fadeIn 0.2s ease",
+        }}>
+          <div onClick={e => e.stopPropagation()} style={{
+            background:"linear-gradient(170deg,#1c1c28 0%,#14141e 100%)",
+            borderRadius:20,padding:"28px 24px",maxWidth:wide?680:540,width:"100%",
+            border:"1px solid rgba(232,184,75,0.12)",
+            boxShadow:"0 30px 80px rgba(0,0,0,0.6)",
+            animation:"slideUp 0.3s cubic-bezier(0.16,1,0.3,1)",
+            maxHeight:"92vh",overflowY:"auto",
+          }}>{children}</div>
+        </div>
+      );
+    }
+
+    function SearchResultCard({ movie, onSelect, index }) {
+      const [h, setH] = useState(false);
+      return (
+        <div onClick={() => onSelect(movie)} onMouseEnter={() => setH(true)} onMouseLeave={() => setH(false)}
+          style={{
+            background:h?"linear-gradient(165deg,rgba(232,184,75,0.08) 0%,rgba(28,28,40,0.9) 100%)":"rgba(255,255,255,0.03)",
+            borderRadius:14,padding:"14px 16px",cursor:"pointer",
+            border:"1px solid "+(h?"rgba(232,184,75,0.25)":"rgba(255,255,255,0.05)"),
+            transition:"all 0.3s",transform:h?"translateX(4px)":"none",
+            animation:"cardIn 0.4s ease "+(index*80)+"ms both",
+          }}>
+          <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:10 }}>
+            <div style={{ flex:1,minWidth:0 }}>
+              <div style={{ display:"flex",alignItems:"baseline",gap:8,flexWrap:"wrap" }}>
+                <span style={{ fontSize:15,fontWeight:700,color:"#f0ece2" }}>{movie.titleJa||movie.title}</span>
+                {movie.titleJa && movie.titleJa !== movie.title && (
+                  <span style={{ fontSize:11,color:"#6a6a7a",fontStyle:"italic" }}>{movie.title}</span>
+                )}
+              </div>
+              <div style={{ fontSize:12,color:"#8a8a9a",marginTop:4,display:"flex",gap:10,flexWrap:"wrap" }}>
+                {movie.directorJa && <span>🎬 {movie.directorJa}</span>}
+                {movie.year && <span>📅 {movie.year}</span>}
+                {movie.country && <span>🌍 {movie.country}</span>}
+              </div>
+              {movie.cast && <div style={{ fontSize:11,color:"#6a6a7a",marginTop:3 }}>👥 {movie.cast}</div>}
+              {movie.synopsis && (
+                <p style={{ fontSize:11,color:"#7a7a8a",marginTop:6,lineHeight:1.5,
+                  display:"-webkit-box",WebkitLineClamp:2,WebkitBoxOrient:"vertical",overflow:"hidden" }}>{movie.synopsis}</p>
+              )}
+            </div>
+            <div style={{ flexShrink:0,display:"flex",alignItems:"center",gap:6 }}>
+              {movie.genre && (
+                <span style={{ fontSize:10,fontWeight:600,color:"#E8B84B",background:"rgba(232,184,75,0.12)",
+                  padding:"3px 8px",borderRadius:12,whiteSpace:"nowrap" }}>{movie.genre}</span>
+              )}
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={h?"#E8B84B":"#4a4a5a"}
+                strokeWidth="2" style={{ transition:"all 0.2s",flexShrink:0 }}><path d="M9 18l6-6-6-6"/></svg>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function MovieCard({ movie, onDelete, onEdit, index }) {
+      const [hv, setHv] = useState(false);
+      const accents = ["#E8B84B","#4BA0E8","#E84B78","#4BE8A0","#B44BE8","#E88C4B","#4BE8E8","#E8E84B"];
+      const a = accents[index % accents.length];
+      return (
+        <div onMouseEnter={() => setHv(true)} onMouseLeave={() => setHv(false)} onClick={() => onEdit(movie)}
+          style={{
+            background:hv?`linear-gradient(165deg,${a}0d 0%,rgba(22,22,31,0.9) 100%)`:"linear-gradient(165deg,rgba(26,26,38,0.7) 0%,rgba(20,20,30,0.8) 100%)",
+            borderRadius:16,padding:"20px 18px",
+            border:"1px solid "+(hv?a+"30":"rgba(255,255,255,0.04)"),
+            transition:"all 0.4s cubic-bezier(0.16,1,0.3,1)",
+            transform:hv?"translateY(-3px)":"none",
+            boxShadow:hv?"0 16px 40px rgba(0,0,0,0.3)":"0 2px 12px rgba(0,0,0,0.1)",
+            cursor:"pointer",position:"relative",overflow:"hidden",
+            animation:"cardIn 0.5s ease "+(index*50)+"ms both",
+          }}>
+          <div style={{ position:"absolute",top:0,right:0,width:100,height:100,
+            background:`radial-gradient(circle at top right,${a}08 0%,transparent 70%)`,pointerEvents:"none" }}/>
+          <div style={{ display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8 }}>
+            <div style={{ flex:1,minWidth:0 }}>
+              <h3 style={{ margin:0,fontSize:16,fontWeight:700,color:"#f0ece2",letterSpacing:"-0.02em",
+                overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap" }}>
+                {movie.titleJa||movie.title}
+              </h3>
+              {movie.titleJa && movie.title && movie.titleJa !== movie.title && (
+                <p style={{ margin:"2px 0 0",fontSize:11,color:"#5a5a6a",fontStyle:"italic" }}>{movie.title}</p>
+              )}
+            </div>
+            <button onClick={e => { e.stopPropagation(); onDelete(movie.id); }}
+              style={{ background:"none",border:"none",color:"#4a4a5a",cursor:"pointer",
+                padding:4,borderRadius:8,transition:"all 0.2s",opacity:hv?0.8:0,flexShrink:0 }}
+              onMouseOver={e => { e.currentTarget.style.color="#E84B78"; e.currentTarget.style.opacity="1"; }}
+              onMouseOut={e => { e.currentTarget.style.color="#4a4a5a"; }}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/>
+              </svg>
+            </button>
+          </div>
+          <div style={{ display:"flex",alignItems:"center",gap:8,marginBottom:8,flexWrap:"wrap" }}>
+            {movie.directorJa && <span style={{ fontSize:12,color:"#7a7a8a" }}>🎬 {movie.directorJa}</span>}
+            {movie.year && <span style={{ fontSize:11,color:"#5a5a6a",fontFamily:"'JetBrains Mono',monospace" }}>({movie.year})</span>}
+          </div>
+          <div style={{ marginBottom:8 }}><StarRating rating={movie.rating} onRate={() => {}} size={14} interactive={false}/></div>
+          <div style={{ display:"flex",gap:5,flexWrap:"wrap",marginBottom:8 }}>
+            {movie.genre && (
+              <span style={{ fontSize:10,fontWeight:600,color:a,background:a+"14",padding:"3px 8px",borderRadius:20 }}>{movie.genre}</span>
+            )}
+            {movie.location && (
+              <span style={{ fontSize:10,fontWeight:600,color:"#8a8a9a",background:"rgba(255,255,255,0.06)",
+                padding:"3px 8px",borderRadius:20 }}>📍 {movie.location}{movie.locationDetail?" "+movie.locationDetail:""}</span>
+            )}
+          </div>
+          {movie.watchDate && (
+            <div style={{ fontSize:11,color:"#5a5a6a",marginBottom:6,fontFamily:"'JetBrains Mono',monospace" }}>
+              🗓 {movie.watchDate}{movie.watchTime?" "+movie.watchTime:""}
+            </div>
+          )}
+          {movie.note && (
+            <p style={{ margin:0,fontSize:12,color:"#7a7a8a",lineHeight:1.5,
+              display:"-webkit-box",WebkitLineClamp:2,WebkitBoxOrient:"vertical",overflow:"hidden" }}>{movie.note}</p>
+          )}
+        </div>
+      );
+    }
+
+    function StatsBar({ movies }) {
+      const n = movies.length;
+      const avg = n > 0 ? (movies.reduce((s,m) => s+m.rating,0)/n).toFixed(1) : "—";
+      const gc = movies.reduce((a,m) => { if(m.genre) a[m.genre]=(a[m.genre]||0)+1; return a; },{});
+      const top = Object.entries(gc).sort((a,b) => b[1]-a[1])[0]?.[0] || "—";
+      const five = movies.filter(m => m.rating===5).length;
+      const yr = movies.filter(m => m.watchDate && m.watchDate.startsWith(new Date().getFullYear().toString())).length;
+      const stats = [
+        { l:"鑑賞本数",v:n,i:"🎬" },{ l:"平均評価",v:avg,i:"⭐" },
+        { l:"最多ジャンル",v:top,i:"🏷️" },{ l:"★5作品",v:five,i:"🏆" },{ l:"今年の鑑賞",v:yr,i:"📅" },
+      ];
+      return (
+        <div style={{ display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(110px,1fr))",gap:10,marginBottom:28 }}>
+          {stats.map((s,i) => (
+            <div key={i} style={{ background:"linear-gradient(165deg,rgba(26,26,38,0.7) 0%,rgba(20,20,30,0.8) 100%)",
+              borderRadius:14,padding:"14px 10px",border:"1px solid rgba(255,255,255,0.04)",textAlign:"center" }}>
+              <div style={{ fontSize:18,marginBottom:3 }}>{s.i}</div>
+              <div style={{ fontSize:18,fontWeight:800,color:"#f0ece2",fontFamily:"'Playfair Display',serif" }}>{s.v}</div>
+              <div style={{ fontSize:9,color:"#5a5a6a",marginTop:2,fontWeight:600,letterSpacing:"0.05em",textTransform:"uppercase" }}>{s.l}</div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    /* ─── Main App ─── */
+    function App() {
+      const [movies, setMovies] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [online, setOnline] = useState(navigator.onLine);
+      const [step, setStep] = useState(null);
+      const [detail, setDetail] = useState(null);
+      const [searchInput, setSearchInput] = useState("");
+      const [results, setResults] = useState([]);
+      const [searching, setSearching] = useState(false);
+      const [searchErr, setSearchErr] = useState("");
+      const [editing, setEditing] = useState(null);
+      const [apiKey, setApiKey] = useState("");
+      const [showSettings, setShowSettings] = useState(false);
+      const [installPrompt, setInstallPrompt] = useState(null);
+
+      const emptyForm = {
+        title:"",titleJa:"",director:"",directorJa:"",year:"",genre:"",cast:"",synopsis:"",country:"",
+        rating:0,watchDate:"",watchTime:"",location:"",locationDetail:"",note:"",
+      };
+      const [form, setForm] = useState({...emptyForm});
+
+      const [searchQuery, setSearchQuery] = useState("");
+      const [filterGenre, setFilterGenre] = useState("");
+      const [sortBy, setSortBy] = useState("newest");
+
+      // Online/offline detection
+      useEffect(() => {
+        const on = () => setOnline(true);
+        const off = () => setOnline(false);
+        window.addEventListener('online', on);
+        window.addEventListener('offline', off);
+        return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+      }, []);
+
+      // Install prompt
+      useEffect(() => {
+        const handler = (e) => { e.preventDefault(); setInstallPrompt(e); };
+        window.addEventListener('beforeinstallprompt', handler);
+        return () => window.removeEventListener('beforeinstallprompt', handler);
+      }, []);
+
+      // Load data
+      useEffect(() => {
+        (async () => {
+          try {
+            const r = await store.get("cinema-log-movies");
+            if (r && r.value) setMovies(JSON.parse(r.value));
+            const k = await store.get("cinema-log-apikey");
+            if (k && k.value) setApiKey(k.value);
+          } catch(e) {}
+          setLoading(false);
+        })();
+      }, []);
+
+      // Auto-open add modal from PWA shortcut
+      useEffect(() => {
+        if (new URLSearchParams(window.location.search).get("action") === "add") openSearch();
+      }, []);
+
+      async function save(updated) {
+        setMovies(updated);
+        await store.set("cinema-log-movies", JSON.stringify(updated));
+      }
+
+      function openSearch() {
+        setEditing(null); setSearchInput(""); setResults([]); setSearchErr(""); setStep("search");
+      }
+
+      async function doSearch() {
+        if (!searchInput.trim()) return;
+        setSearching(true); setSearchErr(""); setResults([]);
+        const r = await searchMovieInfo(searchInput.trim(), apiKey);
+        if (r.length === 0) setSearchErr("映画が見つかりませんでした。別のタイトルで試してください。");
+        setResults(r); setSearching(false);
+      }
+
+      function selectResult(m) {
+        setForm({
+          title:m.title||"", titleJa:m.titleJa||"", director:m.director||"", directorJa:m.directorJa||"",
+          year:m.year?String(m.year):"", genre:m.genre||"", cast:m.cast||"", synopsis:m.synopsis||"",
+          country:m.country||"",
+          rating:0, watchDate:new Date().toISOString().split("T")[0], watchTime:"",
+          location:"", locationDetail:"", note:"",
+        });
+        setStep("form");
+      }
+
+      function skipManual() {
+        setForm({ ...emptyForm, title:searchInput, titleJa:searchInput, watchDate:new Date().toISOString().split("T")[0] });
+        setStep("form");
+      }
+
+      function openEdit(m) { setEditing(m); setForm({...m}); setStep("form"); setDetail(null); }
+
+      function handleSave() {
+        if (!form.title.trim() && !form.titleJa.trim()) return;
+        if (editing) {
+          save(movies.map(m => m.id === editing.id ? { ...form, id: m.id } : m));
+        } else {
+          save([{ ...form, id: Date.now().toString() }, ...movies]);
+        }
+        setStep(null);
+      }
+
+      function handleDelete(id) { save(movies.filter(m => m.id !== id)); setDetail(null); }
+
+      async function handleInstall() {
+        if (!installPrompt) return;
+        installPrompt.prompt();
+        const { outcome } = await installPrompt.userChoice;
+        if (outcome === "accepted") setInstallPrompt(null);
+      }
+
+      async function saveApiKey(key) {
+        setApiKey(key);
+        await store.set("cinema-log-apikey", key);
+      }
+
+      const filtered = movies
+        .filter(m => {
+          const q = searchQuery.toLowerCase();
+          const match = !q || [m.title,m.titleJa,m.directorJa,m.director].some(f => (f||"").toLowerCase().includes(q));
+          return match && (!filterGenre || m.genre === filterGenre);
+        })
+        .sort((a,b) => {
+          switch(sortBy) {
+            case "oldest": return +a.id - +b.id;
+            case "rating-high": return b.rating - a.rating;
+            case "rating-low": return a.rating - b.rating;
+            case "title": return (a.titleJa||a.title).localeCompare(b.titleJa||b.title,"ja");
+            case "year-new": return (+b.year||0)-(+a.year||0);
+            case "year-old": return (+a.year||0)-(+b.year||0);
+            default: return +b.id - +a.id;
+          }
+        });
+
+      const I = {
+        width:"100%",padding:"11px 14px",borderRadius:11,
+        border:"1px solid rgba(255,255,255,0.08)",background:"rgba(255,255,255,0.04)",
+        color:"#f0ece2",fontSize:14,outline:"none",fontFamily:"inherit",
+        transition:"border-color 0.2s,box-shadow 0.2s",boxSizing:"border-box",
+      };
+      const L = { display:"block",fontSize:11,fontWeight:600,color:"#7a7a8a",marginBottom:5,letterSpacing:"0.04em",textTransform:"uppercase" };
+      const SA = {
+        appearance:"none",cursor:"pointer",
+        backgroundImage:"url(\"data:image/svg+xml,%3Csvg width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236a6a7a' stroke-width='2' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E\")",
+        backgroundRepeat:"no-repeat",backgroundPosition:"right 12px center",paddingRight:34,
+      };
+
+      if (loading) return (
+        <div style={{ minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",color:"#E8B84B",fontFamily:"'Playfair Display',serif",fontSize:22 }}>
+          読み込み中...
+        </div>
+      );
+
+      return (
+        <div style={{ minHeight:"100vh",minHeight:"100dvh" }}>
+          {/* Offline indicator */}
+          {!online && <div className="offline-bar">⚡ オフラインモード — 検索機能は利用できません</div>}
+
+          {/* Grain overlay */}
+          <div style={{ position:"fixed",inset:0,pointerEvents:"none",zIndex:9998,opacity:0.025,
+            backgroundImage:"url(\"data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")" }}/>
+
+          <div style={{ maxWidth:920,margin:"0 auto",padding:"40px 18px 100px" }}>
+            {/* Header */}
+            <header style={{ textAlign:"center",marginBottom:40 }}>
+              <div style={{ display:"flex",justifyContent:"center",alignItems:"center",gap:8,marginBottom:10 }}>
+                <span style={{ fontSize:12,fontWeight:600,color:"#E8B84B",letterSpacing:"0.22em",textTransform:"uppercase",opacity:0.7 }}>CINEMA LOG</span>
+                <button onClick={() => setShowSettings(true)} style={{
+                  background:"none",border:"none",color:"#4a4a5a",cursor:"pointer",padding:2,
+                  borderRadius:6,transition:"color 0.2s",
+                }} onMouseOver={e => e.currentTarget.style.color="#E8B84B"}
+                   onMouseOut={e => e.currentTarget.style.color="#4a4a5a"}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/>
+                  </svg>
+                </button>
+              </div>
+              <h1 style={{
+                fontSize:"clamp(28px,5vw,46px)",fontWeight:800,margin:0,fontFamily:"'Playfair Display',serif",
+                background:"linear-gradient(135deg,#f0ece2 0%,#E8B84B 50%,#f0ece2 100%)",
+                WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent",letterSpacing:"-0.03em",
+              }}>映画鑑賞記録</h1>
+              <p style={{ color:"#5a5a6a",fontSize:13,marginTop:8,fontWeight:300 }}>あなたの映画体験をここに残そう</p>
+            </header>
+
+            <StatsBar movies={movies}/>
+
+            {/* Toolbar */}
+            <div style={{ display:"flex",flexWrap:"wrap",gap:10,marginBottom:22,alignItems:"center" }}>
+              <div style={{ position:"relative",flex:"1 1 180px",minWidth:150 }}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#5a5a6a" strokeWidth="2"
+                  style={{ position:"absolute",left:12,top:"50%",transform:"translateY(-50%)" }}>
+                  <circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/>
+                </svg>
+                <input type="text" placeholder="タイトル・監督で検索..." value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)} style={{ ...I, paddingLeft:36 }}/>
+              </div>
+              <select value={filterGenre} onChange={e => setFilterGenre(e.target.value)}
+                style={{ ...I, flex:"0 1 140px", ...SA }}>
+                <option value="">全ジャンル</option>
+                {GENRES.map(g => <option key={g} value={g}>{g}</option>)}
+              </select>
+              <select value={sortBy} onChange={e => setSortBy(e.target.value)}
+                style={{ ...I, flex:"0 1 150px", ...SA }}>
+                {SORT_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+              <button onClick={openSearch} style={{
+                background:"linear-gradient(135deg,#E8B84B 0%,#d4a03c 100%)",
+                border:"none",borderRadius:11,padding:"11px 20px",color:"#111118",fontSize:14,
+                fontWeight:700,cursor:"pointer",display:"flex",alignItems:"center",gap:6,
+                transition:"all 0.3s",boxShadow:"0 4px 18px rgba(232,184,75,0.25)",whiteSpace:"nowrap",
+              }} onMouseOver={e => { e.currentTarget.style.transform="translateY(-2px)"; }}
+                 onMouseOut={e => { e.currentTarget.style.transform="none"; }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                  <path d="M12 5v14M5 12h14"/></svg>
+                記録する
+              </button>
+            </div>
+
+            {/* Grid */}
+            {filtered.length === 0 ? (
+              <div style={{ textAlign:"center",padding:"60px 20px",animation:"fadeIn 0.4s ease" }}>
+                {movies.length === 0 ? (
+                  <>
+                    <div style={{ fontSize:52,marginBottom:14,animation:"float 3s ease-in-out infinite" }}>🎬</div>
+                    <h3 style={{ color:"#7a7a8a",fontWeight:500,fontSize:16,margin:"0 0 6px" }}>まだ映画が記録されていません</h3>
+                    <p style={{ color:"#4a4a5a",fontSize:13 }}>「記録する」ボタンから最初の映画を追加しましょう</p>
+                  </>
+                ) : (
+                  <><div style={{ fontSize:42,marginBottom:10 }}>🔍</div>
+                  <h3 style={{ color:"#7a7a8a",fontWeight:500,fontSize:16,margin:0 }}>検索結果が見つかりません</h3></>
+                )}
+              </div>
+            ) : (
+              <div style={{ display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(260px,1fr))",gap:12 }}>
+                {filtered.map((m,i) => (
+                  <MovieCard key={m.id} movie={m} index={i} onDelete={handleDelete} onEdit={m => setDetail(m)}/>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Install banner */}
+          {installPrompt && (
+            <div className="install-banner">
+              <div style={{ flex:1 }}>
+                <div style={{ fontSize:14,fontWeight:600,color:"#f0ece2" }}>アプリとしてインストール</div>
+                <div style={{ fontSize:12,color:"#7a7a8a",marginTop:2 }}>ホーム画面に追加してオフラインでも利用</div>
+              </div>
+              <button onClick={handleInstall} style={{
+                background:"linear-gradient(135deg,#E8B84B,#d4a03c)",border:"none",borderRadius:10,
+                padding:"8px 16px",color:"#111118",fontSize:13,fontWeight:700,cursor:"pointer",
+              }}>追加</button>
+              <button onClick={() => setInstallPrompt(null)} style={{
+                background:"none",border:"none",color:"#5a5a6a",cursor:"pointer",fontSize:18,padding:"0 4px",
+              }}>✕</button>
+            </div>
+          )}
+
+          {/* ─── Settings Modal ─── */}
+          <Modal isOpen={showSettings} onClose={() => setShowSettings(false)}>
+            <h2 style={{ margin:"0 0 16px",fontSize:20,fontWeight:700,fontFamily:"'Playfair Display',serif",color:"#f0ece2" }}>⚙️ 設定</h2>
+            <div>
+              <label style={L}>Anthropic API キー（映画検索用）</label>
+              <input type="password" value={apiKey} onChange={e => saveApiKey(e.target.value)}
+                placeholder="sk-ant-..." style={I}/>
+              <p style={{ fontSize:11,color:"#5a5a6a",marginTop:6,lineHeight:1.5 }}>
+                スタンドアロン版で映画検索を使用するには、Anthropic APIキーが必要です。
+                Claude.aiのアーティファクト内では不要です。
+              </p>
+            </div>
+            <div style={{ marginTop:20,paddingTop:16,borderTop:"1px solid rgba(255,255,255,0.06)" }}>
+              <div style={{ fontSize:12,color:"#6a6a7a" }}>
+                <strong style={{ color:"#8a8a9a" }}>Cinema Log v1.0</strong> — PWA 映画鑑賞記録アプリ<br/>
+                データはローカルに保存されます
+              </div>
+            </div>
+            <div style={{ marginTop:16,textAlign:"right" }}>
+              <button onClick={() => setShowSettings(false)} style={{
+                background:"rgba(232,184,75,0.1)",border:"1px solid rgba(232,184,75,0.2)",
+                borderRadius:10,padding:"8px 20px",color:"#E8B84B",fontSize:13,fontWeight:600,cursor:"pointer",
+              }}>閉じる</button>
+            </div>
+          </Modal>
+
+          {/* ─── Search Modal ─── */}
+          <Modal isOpen={step==="search"} onClose={() => setStep(null)} wide>
+            <h2 style={{ margin:"0 0 4px",fontSize:20,fontWeight:700,fontFamily:"'Playfair Display',serif",color:"#f0ece2" }}>映画を検索</h2>
+            <p style={{ margin:"0 0 16px",fontSize:12,color:"#6a6a7a" }}>タイトルを入力すると公開情報を自動取得します</p>
+            <div style={{ display:"flex",gap:10,marginBottom:14 }}>
+              <input type="text" placeholder="映画タイトルを入力..." value={searchInput}
+                onChange={e => setSearchInput(e.target.value)} onKeyDown={e => e.key==="Enter" && doSearch()}
+                style={{ ...I, flex:1 }} autoFocus/>
+              <button onClick={doSearch} disabled={searching || !searchInput.trim()} style={{
+                background:searchInput.trim()?"linear-gradient(135deg,#E8B84B,#d4a03c)":"rgba(232,184,75,0.15)",
+                border:"none",borderRadius:11,padding:"0 18px",
+                color:searchInput.trim()?"#111118":"#6a6a5a",
+                fontSize:14,fontWeight:700,cursor:searchInput.trim()?"pointer":"not-allowed",whiteSpace:"nowrap",
+              }}>
+                {searching ? <div style={{ width:16,height:16,border:"2px solid rgba(17,17,24,0.3)",
+                  borderTopColor:"#111118",borderRadius:"50%",animation:"spin 0.6s linear infinite" }}/> : "検索"}
+              </button>
+            </div>
+            {!online && <div style={{ fontSize:12,color:"#E84B78",marginBottom:10 }}>⚡ オフラインのため検索できません</div>}
+            {searching && <div style={{ textAlign:"center",padding:"24px 0",animation:"fadeIn 0.3s" }}>
+              <div style={{ fontSize:13,color:"#8a8a9a",animation:"pulse 1.5s ease-in-out infinite" }}>映画情報を検索中...</div>
+            </div>}
+            {searchErr && <div style={{ textAlign:"center",padding:"16px 0",color:"#8a8a9a",fontSize:13 }}>{searchErr}</div>}
+            {results.length > 0 && (
+              <div style={{ display:"flex",flexDirection:"column",gap:7 }}>
+                <div style={{ fontSize:10,color:"#5a5a6a",fontWeight:600,letterSpacing:"0.05em",textTransform:"uppercase" }}>検索結果 — タップして選択</div>
+                {results.map((r,i) => <SearchResultCard key={i} movie={r} index={i} onSelect={selectResult}/>)}
+              </div>
+            )}
+            <div style={{ marginTop:16,paddingTop:14,borderTop:"1px solid rgba(255,255,255,0.06)",textAlign:"center" }}>
+              <button onClick={skipManual} style={{
+                background:"none",border:"1px solid rgba(255,255,255,0.1)",borderRadius:10,
+                padding:"9px 18px",color:"#8a8a9a",fontSize:12,cursor:"pointer",transition:"all 0.2s",
+              }} onMouseOver={e => { e.currentTarget.style.borderColor="rgba(232,184,75,0.3)"; e.currentTarget.style.color="#c8c4ba"; }}
+                 onMouseOut={e => { e.currentTarget.style.borderColor="rgba(255,255,255,0.1)"; e.currentTarget.style.color="#8a8a9a"; }}>
+                検索せずに手動で入力する →
+              </button>
+            </div>
+          </Modal>
+
+          {/* ─── Form Modal ─── */}
+          <Modal isOpen={step==="form"} onClose={() => setStep(null)} wide>
+            <h2 style={{ margin:"0 0 4px",fontSize:20,fontWeight:700,fontFamily:"'Playfair Display',serif",color:"#f0ece2" }}>
+              {editing?"記録を編集":"鑑賞記録を入力"}
+            </h2>
+            {!editing && (form.titleJa||form.title) && (
+              <p style={{ margin:"0 0 16px",fontSize:14,color:"#E8B84B",fontWeight:600 }}>
+                🎬 {form.titleJa||form.title}{form.year?" ("+form.year+")":""}
+              </p>
+            )}
+            <div style={{ display:"flex",flexDirection:"column",gap:14 }}>
+              {/* Movie info */}
+              <div style={{ background:"rgba(255,255,255,0.02)",borderRadius:14,padding:16,border:"1px solid rgba(255,255,255,0.04)" }}>
+                <div style={{ fontSize:10,fontWeight:700,color:"#E8B84B",letterSpacing:"0.06em",textTransform:"uppercase",marginBottom:12 }}>作品情報</div>
+                <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:10 }}>
+                  <div><label style={L}>邦題</label><input type="text" value={form.titleJa} onChange={e => setForm({...form,titleJa:e.target.value})} style={I} placeholder="日本語タイトル"/></div>
+                  <div><label style={L}>原題</label><input type="text" value={form.title} onChange={e => setForm({...form,title:e.target.value})} style={I} placeholder="Original Title"/></div>
+                  <div><label style={L}>監督</label><input type="text" value={form.directorJa} onChange={e => setForm({...form,directorJa:e.target.value})} style={I} placeholder="監督名"/></div>
+                  <div><label style={L}>公開年</label><input type="text" value={form.year} onChange={e => setForm({...form,year:e.target.value})} style={I} placeholder="2024"/></div>
+                  <div><label style={L}>ジャンル</label><select value={form.genre} onChange={e => setForm({...form,genre:e.target.value})} style={{...I,...SA}}><option value="">選択</option>{GENRES.map(g => <option key={g} value={g}>{g}</option>)}</select></div>
+                  <div><label style={L}>制作国</label><input type="text" value={form.country} onChange={e => setForm({...form,country:e.target.value})} style={I} placeholder="日本"/></div>
+                  <div style={{ gridColumn:"1/-1" }}><label style={L}>出演者</label><input type="text" value={form.cast} onChange={e => setForm({...form,cast:e.target.value})} style={I} placeholder="主要キャスト"/></div>
+                  <div style={{ gridColumn:"1/-1" }}><label style={L}>あらすじ</label><textarea value={form.synopsis} onChange={e => setForm({...form,synopsis:e.target.value})} rows={2} style={{...I,resize:"vertical",lineHeight:1.6}} placeholder="映画のあらすじ"/></div>
+                </div>
+              </div>
+              {/* Watch info */}
+              <div style={{ background:"rgba(232,184,75,0.03)",borderRadius:14,padding:16,border:"1px solid rgba(232,184,75,0.08)" }}>
+                <div style={{ fontSize:10,fontWeight:700,color:"#E8B84B",letterSpacing:"0.06em",textTransform:"uppercase",marginBottom:12 }}>鑑賞情報</div>
+                <div style={{ marginBottom:12 }}><label style={L}>評価</label><StarRating rating={form.rating} onRate={r => setForm({...form,rating:r})} size={28}/></div>
+                <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:10 }}>
+                  <div><label style={L}>鑑賞日</label><input type="date" value={form.watchDate} onChange={e => setForm({...form,watchDate:e.target.value})} style={{...I,colorScheme:"dark"}}/></div>
+                  <div><label style={L}>鑑賞時間</label><input type="time" value={form.watchTime} onChange={e => setForm({...form,watchTime:e.target.value})} style={{...I,colorScheme:"dark"}}/></div>
+                  <div><label style={L}>鑑賞場所</label><select value={form.location} onChange={e => setForm({...form,location:e.target.value})} style={{...I,...SA}}><option value="">選択</option>{LOCATIONS.map(l => <option key={l} value={l}>{l}</option>)}</select></div>
+                  <div><label style={L}>場所の詳細</label><input type="text" value={form.locationDetail} onChange={e => setForm({...form,locationDetail:e.target.value})} style={I} placeholder="映画館名、サービス名など"/></div>
+                </div>
+                <div style={{ marginTop:10 }}><label style={L}>感想・メモ</label>
+                  <textarea value={form.note} onChange={e => setForm({...form,note:e.target.value})} rows={4}
+                    style={{...I,resize:"vertical",lineHeight:1.7}} placeholder="この映画を観て感じたこと、印象に残ったシーン..."/>
+                </div>
+              </div>
+            </div>
+            <div style={{ display:"flex",gap:8,marginTop:20,justifyContent:"flex-end",flexWrap:"wrap" }}>
+              {!editing && <button onClick={() => setStep("search")} style={{ background:"none",border:"1px solid rgba(255,255,255,0.08)",borderRadius:11,padding:"10px 16px",color:"#7a7a8a",fontSize:12,fontWeight:600,cursor:"pointer" }}>← 検索に戻る</button>}
+              <button onClick={() => setStep(null)} style={{ background:"rgba(255,255,255,0.06)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:11,padding:"10px 18px",color:"#7a7a8a",fontSize:13,fontWeight:600,cursor:"pointer" }}>キャンセル</button>
+              <button onClick={handleSave} disabled={!form.title.trim()&&!form.titleJa.trim()} style={{
+                background:(form.title.trim()||form.titleJa.trim())?"linear-gradient(135deg,#E8B84B,#d4a03c)":"rgba(232,184,75,0.15)",
+                border:"none",borderRadius:11,padding:"10px 24px",
+                color:(form.title.trim()||form.titleJa.trim())?"#111118":"#6a6a5a",
+                fontSize:14,fontWeight:700,cursor:(form.title.trim()||form.titleJa.trim())?"pointer":"not-allowed",
+              }}>{editing?"更新する":"記録する"}</button>
+            </div>
+          </Modal>
+
+          {/* ─── Detail Modal ─── */}
+          {detail && (
+            <Modal isOpen={!!detail} onClose={() => setDetail(null)} wide>
+              <div style={{ display:"flex",justifyContent:"flex-end",gap:8,marginBottom:8 }}>
+                <button onClick={() => openEdit(detail)} style={{
+                  background:"rgba(232,184,75,0.1)",border:"1px solid rgba(232,184,75,0.2)",
+                  borderRadius:8,padding:"5px 12px",color:"#E8B84B",fontSize:11,fontWeight:600,cursor:"pointer",
+                }}>✏️ 編集</button>
+                <button onClick={() => handleDelete(detail.id)} style={{
+                  background:"rgba(232,75,120,0.08)",border:"1px solid rgba(232,75,120,0.15)",
+                  borderRadius:8,padding:"5px 12px",color:"#E84B78",fontSize:11,fontWeight:600,cursor:"pointer",
+                }}>🗑 削除</button>
+              </div>
+              <h2 style={{ margin:"0 0 2px",fontSize:24,fontWeight:700,color:"#f0ece2",fontFamily:"'Playfair Display',serif" }}>
+                {detail.titleJa||detail.title}
+              </h2>
+              {detail.titleJa && detail.title && detail.titleJa!==detail.title && (
+                <p style={{ margin:"3px 0 0",fontSize:13,color:"#5a5a6a",fontStyle:"italic" }}>{detail.title}</p>
+              )}
+              <div style={{ marginTop:12 }}><StarRating rating={detail.rating} onRate={() => {}} size={20} interactive={false}/></div>
+              <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:"12px 24px",marginTop:16,fontSize:13 }}>
+                {detail.directorJa && <div><span style={{ color:"#5a5a6a",fontSize:10,textTransform:"uppercase",letterSpacing:"0.05em" }}>監督</span><br/><span style={{ color:"#c8c4ba" }}>{detail.directorJa}</span></div>}
+                {detail.year && <div><span style={{ color:"#5a5a6a",fontSize:10,textTransform:"uppercase",letterSpacing:"0.05em" }}>公開年</span><br/><span style={{ color:"#c8c4ba" }}>{detail.year}</span></div>}
+                {detail.genre && <div><span style={{ color:"#5a5a6a",fontSize:10,textTransform:"uppercase",letterSpacing:"0.05em" }}>ジャンル</span><br/><span style={{ color:"#c8c4ba" }}>{detail.genre}</span></div>}
+                {detail.country && <div><span style={{ color:"#5a5a6a",fontSize:10,textTransform:"uppercase",letterSpacing:"0.05em" }}>制作国</span><br/><span style={{ color:"#c8c4ba" }}>{detail.country}</span></div>}
+                {detail.cast && <div style={{ gridColumn:"1/-1" }}><span style={{ color:"#5a5a6a",fontSize:10,textTransform:"uppercase",letterSpacing:"0.05em" }}>出演</span><br/><span style={{ color:"#c8c4ba" }}>{detail.cast}</span></div>}
+              </div>
+              <div style={{ height:1,background:"rgba(255,255,255,0.06)",margin:"16px 0" }}/>
+              <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr",gap:"12px 24px",fontSize:13 }}>
+                {detail.watchDate && <div><span style={{ color:"#5a5a6a",fontSize:10,textTransform:"uppercase",letterSpacing:"0.05em" }}>鑑賞日時</span><br/><span style={{ color:"#c8c4ba" }}>{detail.watchDate}{detail.watchTime?" "+detail.watchTime:""}</span></div>}
+                {detail.location && <div><span style={{ color:"#5a5a6a",fontSize:10,textTransform:"uppercase",letterSpacing:"0.05em" }}>鑑賞場所</span><br/><span style={{ color:"#c8c4ba" }}>{detail.location}{detail.locationDetail?" — "+detail.locationDetail:""}</span></div>}
+              </div>
+              {detail.synopsis && <div style={{ marginTop:14 }}>
+                <span style={{ fontSize:10,color:"#5a5a6a",textTransform:"uppercase",letterSpacing:"0.05em" }}>あらすじ</span>
+                <p style={{ fontSize:12,color:"#8a8a9a",lineHeight:1.6,margin:"5px 0 0" }}>{detail.synopsis}</p>
+              </div>}
+              {detail.note && <div style={{ marginTop:14,padding:"14px 16px",borderRadius:12,background:"rgba(232,184,75,0.04)",border:"1px solid rgba(232,184,75,0.1)" }}>
+                <span style={{ fontSize:10,color:"#E8B84B",fontWeight:700,textTransform:"uppercase",letterSpacing:"0.05em" }}>感想</span>
+                <p style={{ fontSize:13,color:"#c8c4ba",lineHeight:1.7,margin:"6px 0 0",whiteSpace:"pre-wrap" }}>{detail.note}</p>
+              </div>}
+            </Modal>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+  </script>
+
+  <!-- Service Worker Registration -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js')
+          .then(reg => console.log('[App] SW registered:', reg.scope))
+          .catch(err => console.log('[App] SW registration failed:', err));
+      });
+    }
+  </script>
+</body>
+</html>
